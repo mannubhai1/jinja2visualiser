@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { parseJinja, Node } from './parser';
+import { detectOrphans, OrphanFinding } from './orphan-detector';
 
 let currentPanel: vscode.WebviewPanel | undefined = undefined;
 
@@ -9,7 +10,46 @@ const blockHighlightDecoration = vscode.window.createTextEditorDecorationType({
   isWholeLine: true,
 });
 
+const JINJA_EXTENSION_ID = 'wholroyd.jinja';
+const SUGGEST_JINJA_DISMISSED_KEY = 'jinja2Visualizer.suggestJinjaDismissed';
+
+/**
+ * Suggest the optional Jinja syntax-highlighting extension without blocking.
+ * The visualizer works without it (file-extension and content detection cover
+ * the gap), so this is a one-time, dismissible recommendation — never a hard
+ * dependency and never a silent install.
+ */
+function suggestJinjaExtension(context: vscode.ExtensionContext): void {
+  // Already installed — nothing to suggest.
+  if (vscode.extensions.getExtension(JINJA_EXTENSION_ID)) {
+    return;
+  }
+  // User previously dismissed the suggestion.
+  if (context.globalState.get<boolean>(SUGGEST_JINJA_DISMISSED_KEY)) {
+    return;
+  }
+
+  const install = 'Install';
+  const dismiss = "Don't show again";
+  vscode.window.showInformationMessage(
+    'Jinja2 Visualizer works best with the "Better Jinja" (wholroyd.jinja) extension for syntax highlighting. It is optional — the visualizer runs without it.',
+    install,
+    dismiss
+  ).then(choice => {
+    if (choice === install) {
+      vscode.commands.executeCommand(
+        'workbench.extensions.installExtension',
+        JINJA_EXTENSION_ID
+      );
+    } else if (choice === dismiss) {
+      context.globalState.update(SUGGEST_JINJA_DISMISSED_KEY, true);
+    }
+  });
+}
+
 export function activate(context: vscode.ExtensionContext) {
+  suggestJinjaExtension(context);
+
   // Languages where Jinja2 templates are commonly used
   const SUPPORTED_LANGUAGES = new Set([
     'html',
@@ -95,7 +135,8 @@ export function activate(context: vscode.ExtensionContext) {
         });
       }
 
-      currentPanel.webview.html = getWebviewContent(tree, lines);
+      const orphanFindings = detectOrphans(tree, lines);
+      currentPanel.webview.html = getWebviewContent(tree, lines, orphanFindings);
 
       // Dispose previous listeners before attaching new ones (prevents accumulation)
       messageListenerDisposable?.dispose();
@@ -142,7 +183,8 @@ export function activate(context: vscode.ExtensionContext) {
           const updatedText = e.document.getText();
           const updatedLines = updatedText.split(/\r?\n/);
           const updatedTree = parseJinja(updatedText);
-          currentPanel.webview.html = getWebviewContent(updatedTree, updatedLines);
+          const updatedFindings = detectOrphans(updatedTree, updatedLines);
+          currentPanel.webview.html = getWebviewContent(updatedTree, updatedLines, updatedFindings);
         }
       });
     }
@@ -170,7 +212,8 @@ function cleanTreeForExport(nodes: Node[]): any[] {
 // ------------------------------
 // Webview HTML
 // ------------------------------
-function getWebviewContent(tree: Node[], _lines: string[]): string {
+function getWebviewContent(tree: Node[], _lines: string[], findings: OrphanFinding[]): string {
+  const findingsHtml = renderFindings(findings);
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -284,6 +327,43 @@ function getWebviewContent(tree: Node[], _lines: string[]): string {
     .elif { color: var(--vscode-charts-orange, #ffb74d); }
     .else { color: var(--vscode-charts-red, #e57373); }
     .for { color: var(--vscode-charts-green, #81c784); }
+    .findings-section {
+      margin-bottom: 16px;
+      border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.3));
+      border-radius: 4px;
+      padding: 8px 12px;
+    }
+    .findings-header {
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+      user-select: none;
+      font-size: 12px;
+      font-weight: bold;
+    }
+    .findings-header .count-badge {
+      margin-left: 8px;
+      padding: 1px 6px;
+      border-radius: 8px;
+      font-size: 11px;
+      font-weight: normal;
+    }
+    .badge-error { background: rgba(241,76,76,0.25); color: var(--vscode-errorForeground, #f14c4c); }
+    .badge-warning { background: rgba(255,152,0,0.25); color: var(--vscode-charts-orange, #ffb74d); }
+    .badge-info { background: rgba(100,160,255,0.2); color: var(--vscode-charts-blue, #4fc3f7); }
+    .badge-clean { background: rgba(76,175,80,0.2); color: var(--vscode-charts-green, #81c784); }
+    .finding-item {
+      padding: 4px 8px;
+      margin: 4px 0;
+      border-left: 3px solid;
+      font-size: 11px;
+      cursor: pointer;
+      border-radius: 2px;
+    }
+    .finding-item:hover { background: var(--vscode-list-hoverBackground); }
+    .finding-error { border-left-color: var(--vscode-errorForeground, #f14c4c); }
+    .finding-warning { border-left-color: var(--vscode-charts-orange, #ffb74d); }
+    .finding-info { border-left-color: var(--vscode-charts-blue, #4fc3f7); }
     .children {
       overflow: hidden;
       transition: max-height 0.3s ease;
@@ -307,6 +387,7 @@ function getWebviewContent(tree: Node[], _lines: string[]): string {
   <div class="search-container">
     <input type="text" id="searchInput" placeholder="Filter conditions..." />
   </div>
+  ${findingsHtml}
   ${renderTree(tree)}
   
   <script>
@@ -357,7 +438,7 @@ function getWebviewContent(tree: Node[], _lines: string[]): string {
       }
       
       // Handle navigation to line
-      if (target.classList.contains('node-label')) {
+      if (target.classList.contains('node-label') || target.classList.contains('finding-item')) {
         // Remove previous selection
         document.querySelectorAll('.node-label.selected').forEach(el => el.classList.remove('selected'));
         // Highlight selected node
@@ -412,6 +493,31 @@ function getWebviewContent(tree: Node[], _lines: string[]): string {
   </script>
 </body>
 </html>`;
+}
+
+function renderFindings(findings: OrphanFinding[]): string {
+  if (findings.length === 0) {
+    return `<div class="findings-section">
+      <div class="findings-header">&#x2705; Orphan Check <span class="count-badge badge-clean">Clean</span></div>
+    </div>`;
+  }
+  const errors = findings.filter(f => f.severity === 'error').length;
+  const warnings = findings.filter(f => f.severity === 'warning').length;
+  const infos = findings.filter(f => f.severity === 'info').length;
+  const items = findings.map(f => {
+    const cls = f.severity === 'error' ? 'finding-error'
+      : f.severity === 'warning' ? 'finding-warning' : 'finding-info';
+    const icon = f.severity === 'error' ? '&#x274C;'
+      : f.severity === 'warning' ? '&#x26A0;' : '&#x2139;';
+    return `<div class="finding-item ${cls}" data-line="${f.line}">${icon} ${escapeHtml(f.message)}</div>`;
+  }).join('');
+  const badges = (errors > 0 ? `<span class="count-badge badge-error">${errors} error${errors > 1 ? 's' : ''}</span>` : '')
+    + (warnings > 0 ? `<span class="count-badge badge-warning">${warnings} warning${warnings > 1 ? 's' : ''}</span>` : '')
+    + (infos > 0 ? `<span class="count-badge badge-info">${infos} info</span>` : '');
+  return `<div class="findings-section">
+    <div class="findings-header">&#x1F50D; Orphan Check ${badges}</div>
+    <div class="findings-list">${items}</div>
+  </div>`;
 }
 
 function renderTree(nodes: Node[]): string {

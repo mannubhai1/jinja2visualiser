@@ -1,6 +1,9 @@
 .vscode/**
 .vscode-test/**
+.vscode-test.mjs
 .kiro/**
+.agents/**
+tmp-analysis/**
 src/**
 .gitignore
 .yarnrc

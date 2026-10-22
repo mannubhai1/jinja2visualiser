@@ -81,12 +81,16 @@ ELSE
 ## Requirements
 
 - VS Code 1.75.0+ or Kiro (any version)
-- No additional dependencies required
+- No required dependencies
+
+### Optional
+
+- **Better Jinja** (`wholroyd.jinja`) — adds Jinja2 syntax highlighting. The visualizer detects Jinja2 syntax on its own (by file extension and content), so this is only a recommendation. On first run, the extension offers a one-click install; you can dismiss it permanently.
 
 ## Installation
 
 Install from VSIX:
-1. Download `jinja2-visualizer-0.0.5.vsix`
+1. Download `jinja2-visualizer-0.0.6.vsix`
 2. `Cmd+Shift+P` → **"Extensions: Install from VSIX..."**
 3. Select the downloaded file
 

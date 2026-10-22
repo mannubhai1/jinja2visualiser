@@ -2,7 +2,7 @@
   "name": "jinja2-visualizer",
   "displayName": "Jinja2 Visualizer",
   "description": "Visualize nested Jinja2 conditional blocks without modifying the file",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "publisher": "mannubhai1",
   "repository": {
     "type": "git",
@@ -38,7 +38,7 @@
   "scripts": {
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "test": "tsc -p tsconfig.test.json && node --test out-test/parser.test.js"
+    "test": "tsc -p tsconfig.test.json && node --test out-test/parser.test.js out-test/orphan-detector.test.js"
   },
   "devDependencies": {
     "@types/node": "^25.0.2",

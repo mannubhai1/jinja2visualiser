@@ -1,5 +1,11 @@
 out
+out-test
 dist
 node_modules
 .vscode-test/
 *.vsix
+
+# Agent / IDE working artifacts (not for public history)
+.agents/
+.kiro/
+tmp-analysis/

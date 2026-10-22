@@ -9,5 +9,5 @@
     "strict": true,
     "types": ["node"]
   },
-  "include": ["src/parser.ts", "src/parser.test.ts", "src/check-file.ts"]
+  "include": ["src/parser.ts", "src/parser.test.ts", "src/check-file.ts", "src/orphan-detector.ts", "src/orphan-detector.test.ts"]
 }
