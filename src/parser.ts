@@ -9,6 +9,9 @@ export interface Node {
   endLine?: number;
   contentPreview?: string;
   depth: number;
+  // True for the `else` of a `for ... else ... endfor`. Such an else is a CHILD
+  // of its `for` (not an if-chain sibling) and is never part of an if-chain.
+  forElse?: boolean;
 }
 
 export function parseJinja(text: string): Node[] {
@@ -40,7 +43,7 @@ export function parseJinja(text: string): Node[] {
       line = joined;
     }
 
-    const depth = stack.length;
+    let depth = stack.length;
     
     if (ifRegex.test(line)) {
       const condition = line.match(ifRegex)?.[1] ?? '';
@@ -66,6 +69,8 @@ export function parseJinja(text: string): Node[] {
         stack[stack.length - 1].endLine = i - 1;
         stack.pop();
       }
+      // elif shares the depth of the `if` it continues (read after the pop).
+      depth = stack.length;
       const condition = line.match(elifRegex)?.[1] ?? '';
       const node: Node & { endLine: number } = { 
         type: 'elif', 
@@ -84,10 +89,34 @@ export function parseJinja(text: string): Node[] {
       stack.push(node);
     }
     else if (elseRegex.test(line)) {
+      // A second else directly inside a for-else closes the first one.
+      if (stack.length && stack[stack.length - 1].forElse) {
+        stack[stack.length - 1].endLine = i - 1;
+        stack.pop();
+      }
+      const top = stack.length ? stack[stack.length - 1] : undefined;
+      if (top && top.type === 'for') {
+        // for-else: attach the else as a child of the for.
+        depth = stack.length;
+        const node: Node & { endLine: number } = {
+          type: 'else',
+          children: [],
+          line: i,
+          endLine: i,
+          depth,
+          forElse: true,
+          contentPreview: getContentPreview(lines, i)
+        };
+        top.children.push(node);
+        stack.push(node);
+        continue;
+      }
       if (stack.length) {
         stack[stack.length - 1].endLine = i - 1;
         stack.pop();
       }
+      // else shares the depth of the `if` it continues (read after the pop).
+      depth = stack.length;
       const node: Node & { endLine: number } = { 
         type: 'else', 
         children: [], 
@@ -129,6 +158,11 @@ export function parseJinja(text: string): Node[] {
       stack.push(node);
     }
     else if (endforRegex.test(line)) {
+      // Close a for-else's else first so the for spans through endfor.
+      if (stack.length && stack[stack.length - 1].forElse) {
+        stack[stack.length - 1].endLine = i;
+        stack.pop();
+      }
       if (stack.length) {
         stack[stack.length - 1].endLine = i;
         stack.pop();

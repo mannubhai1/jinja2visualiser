@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test';
 import * as assert from 'node:assert';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { parseJinja } from './parser';
 import { detectOrphans, OrphanFinding } from './orphan-detector';
 
@@ -648,5 +650,105 @@ describe('detectOrphans — severity presence', () => {
     ].join('\n');
     const findings = run(text);
     assert.strictEqual(bySeverity(findings, 'error').length, 0);
+  });
+});
+// ==================================================================
+// for-else handling
+// ==================================================================
+describe('detectOrphans — for-else', () => {
+  it('flags an empty for-else body as empty-branch', () => {
+    const findings = run('{% for i in l %}\nx\n{% else %}\n{% endfor %}');
+    const empties = byType(findings, 'empty-branch');
+    assert.strictEqual(empties.length, 1);
+    assert.strictEqual(empties[0].line, 2);
+  });
+  it('does not flag a populated for-else', () => {
+    const findings = run('{% for i in l %}\nx\n{% else %}\nnone\n{% endfor %}');
+    assert.strictEqual(findings.length, 0);
+  });
+  it('does not treat for-else as an if-chain else', () => {
+    // A preceding sibling if-chain in the for body must not absorb the for's else.
+    const text = [
+      '{% for i in l %}',
+      '{% if a %}',
+      'x',
+      '{% else %}',
+      'y',
+      '{% endif %}',
+      '{% else %}',
+      'x',
+      '{% endfor %}'
+    ].join('\n');
+    const findings = run(text);
+    assert.strictEqual(byType(findings, 'else-order').length, 0);
+    assert.strictEqual(byType(findings, 'identical-content').length, 0);
+    assert.strictEqual(byType(findings, 'unclosed-block').length, 0);
+    assert.strictEqual(byType(findings, 'orphan-end').length, 0);
+  });
+});
+// ==================================================================
+// else-unreachable
+// ==================================================================
+describe('detectOrphans — else-unreachable', () => {
+  it('flags the else of a chain whose if repeats an ancestor condition', () => {
+    const text = '{% if x %}\n{% if x %}\na\n{% else %}\nb\n{% endif %}\n{% endif %}';
+    const f = byType(run(text), 'else-unreachable');
+    assert.strictEqual(f.length, 1);
+    assert.strictEqual(f[0].line, 3);
+    assert.strictEqual(f[0].severity, 'warning');
+    assert.ok(f[0].message.includes('ELSE at line 4 is unreachable'));
+    assert.ok(f[0].message.includes('line 1'));
+    assert.strictEqual(byType(run(text), 'redundant-condition').length, 1);
+  });
+  it('flags both elif and else of the chain', () => {
+    const text = '{% if x %}\n{% if x %}\na\n{% elif y %}\nb\n{% else %}\nc\n{% endif %}\n{% endif %}';
+    const f = byType(run(text), 'else-unreachable');
+    assert.deepStrictEqual(f.map((x) => x.line).sort(), [3, 5]);
+    const elif = f.find((x) => x.line === 3)!;
+    assert.strictEqual(elif.condition, 'y');
+  });
+  it('works with commented style', () => {
+    const text = '# {%- if x %}\n# {%- if x %}\na\n# {%- else %}\nb\n# {%- endif %}\n# {%- endif %}';
+    const f = byType(run(text), 'else-unreachable');
+    assert.strictEqual(f.length, 1);
+    assert.strictEqual(f[0].line, 3);
+  });
+  it('normalizes whitespace and case', () => {
+    const text = '{% if Foo  is defined %}\n{% if foo is   DEFINED %}\na\n{% else %}\nb\n{% endif %}\n{% endif %}';
+    assert.strictEqual(byType(run(text), 'else-unreachable').length, 1);
+  });
+  it('does not flag a distinct condition', () => {
+    const text = '{% if x %}\n{% if y %}\na\n{% else %}\nb\n{% endif %}\n{% endif %}';
+    assert.strictEqual(byType(run(text), 'else-unreachable').length, 0);
+  });
+  it('does not flag the same condition in a sibling', () => {
+    const text = '{% if x %}\na\n{% endif %}\n{% if x %}\nb\n{% else %}\nc\n{% endif %}';
+    assert.strictEqual(byType(run(text), 'else-unreachable').length, 0);
+  });
+  it('does not count an else ancestor', () => {
+    const text = '{% if a %}\nq\n{% else %}\n{% if a %}\nb\n{% else %}\nc\n{% endif %}\n{% endif %}';
+    assert.strictEqual(byType(run(text), 'else-unreachable').length, 0);
+  });
+  it('does not count a for ancestor', () => {
+    const text = '{% for x in l %}\n{% if x %}\nb\n{% else %}\nc\n{% endif %}\n{% endfor %}';
+    assert.strictEqual(byType(run(text), 'else-unreachable').length, 0);
+  });
+  it('does not flag a chain whose if is not redundant', () => {
+    const text = '{% if x %}\n{% if y %}\na\n{% elif x %}\nb\n{% else %}\nc\n{% endif %}\n{% endif %}';
+    assert.strictEqual(byType(run(text), 'else-unreachable').length, 0);
+  });
+});
+// ==================================================================
+// Regression — real-world sample
+// ==================================================================
+describe('detectOrphans — values.yaml.j2 regression', () => {
+  it('still yields 5 redundant-condition + 1 identical-content and nothing else', () => {
+    const file = path.resolve(__dirname, '..', 'values.yaml.j2');
+    if (!fs.existsSync(file)) { return; }
+    const findings = run(fs.readFileSync(file, 'utf8'));
+    assert.strictEqual(findings.length, 6);
+    assert.strictEqual(byType(findings, 'redundant-condition').length, 5);
+    assert.strictEqual(byType(findings, 'identical-content').length, 1);
+    assert.strictEqual(byType(findings, 'else-unreachable').length, 0);
   });
 });

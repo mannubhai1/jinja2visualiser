@@ -5,7 +5,7 @@ import { Node } from './parser';
 
 export interface OrphanFinding {
   type: 'empty-branch' | 'duplicate-condition' | 'contradictory-nesting' | 'identical-content'
-    | 'unclosed-block' | 'orphan-end' | 'else-order' | 'constant-condition' | 'redundant-condition';
+    | 'unclosed-block' | 'orphan-end' | 'else-order' | 'constant-condition' | 'redundant-condition' | 'else-unreachable';
   line: number;
   endLine?: number;
   condition?: string;
@@ -36,6 +36,7 @@ function walkTree(
   checkIdenticalContent(nodes, lines, findings);
   checkElseOrdering(nodes, findings);
   checkConstantConditions(nodes, findings);
+  checkUnreachableElse(nodes, ancestorConds, findings);
   for (const node of nodes) {
     checkEmptyBranch(node, lines, findings);
     checkContradictoryNesting(node, findings);
@@ -143,6 +144,33 @@ function checkRedundantCondition(
   }
 }
 
+// An if-chain whose `if` condition equals an ancestor if/elif condition is
+// always true, so every elif/else of that chain is unreachable. Exact
+// normalized equality only. Complements checkRedundantCondition (which reports
+// the `if` itself).
+function checkUnreachableElse(
+  nodes: Node[],
+  ancestorConds: Array<{ norm: string; line: number }>,
+  findings: OrphanFinding[],
+): void {
+  if (ancestorConds.length === 0) { return; }
+  for (const chain of buildIfChains(nodes)) {
+    const head = chain[0];
+    if (head.type !== 'if' || !head.condition) { continue; }
+    const norm = normalizeCondition(head.condition);
+    const ancestor = ancestorConds.find((a) => a.norm === norm);
+    if (!ancestor) { continue; }
+    for (const node of chain.slice(1)) {
+      findings.push({
+        type: 'else-unreachable',
+        line: node.line,
+        condition: node.condition,
+        message: `${node.type.toUpperCase()} at line ${node.line + 1} is unreachable — "${head.condition}" at line ${ancestor.line + 1} is already true here`,
+        severity: 'warning',
+      });
+    }
+  }
+}
 function checkIdenticalContent(nodes: Node[], lines: string[], findings: OrphanFinding[]): void {
   const chains = buildIfChains(nodes);
   for (const chain of chains) {
@@ -324,6 +352,10 @@ function buildIfChains(nodes: Node[]): Node[][] {
     if (node.type === 'if') {
       if (current.length > 0) { chains.push(current); }
       current = [node];
+    } else if (node.forElse) {
+      // for-else belongs to its for, never to an if-chain.
+      if (current.length > 0) { chains.push(current); }
+      current = [];
     } else if (node.type === 'elif' || node.type === 'else') {
       current.push(node);
     } else {

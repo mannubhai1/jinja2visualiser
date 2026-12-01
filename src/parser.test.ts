@@ -215,3 +215,100 @@ describe('getContentPreview', () => {
     assert.ok(preview.includes('actual content'));
   });
 });
+// ==================================================================
+// elif/else depth and for-else handling
+//
+// Representation: elif/else take the depth of the `if` they continue.
+// An `else` whose innermost open block is a `for` is a CHILD of that
+// `for` (type 'else', forElse: true); the `for` spans through endfor.
+// ==================================================================
+describe('parseJinja — elif/else depth', () => {
+  it('gives if/elif/else of a top-level chain the same depth', () => {
+    const text = '{% if a %}\nx\n{% elif b %}\ny\n{% else %}\nz\n{% endif %}';
+    const tree = parseJinja(text);
+    assert.strictEqual(tree.length, 3);
+    assert.deepStrictEqual(tree.map((n) => n.depth), [0, 0, 0]);
+  });
+  it('gives members of a nested chain depth 1', () => {
+    const text = [
+      '{% if outer %}',
+      '{% if a %}',
+      'x',
+      '{% elif b %}',
+      'y',
+      '{% else %}',
+      'z',
+      '{% endif %}',
+      '{% endif %}'
+    ].join('\n');
+    const tree = parseJinja(text);
+    assert.strictEqual(tree[0].depth, 0);
+    const inner = tree[0].children;
+    assert.strictEqual(inner.length, 3);
+    assert.deepStrictEqual(inner.map((n) => n.depth), [1, 1, 1]);
+  });
+  it('keeps if and for depths unchanged', () => {
+    const text = '{% if a %}\n{% for i in l %}\nx\n{% endfor %}\n{% endif %}';
+    const tree = parseJinja(text);
+    assert.strictEqual(tree[0].depth, 0);
+    assert.strictEqual(tree[0].children[0].type, 'for');
+    assert.strictEqual(tree[0].children[0].depth, 1);
+  });
+});
+describe('parseJinja — for-else', () => {
+  it('spans the for through endfor and attaches else as its child', () => {
+    const text = '{% for i in items %}\n{{i}}\n{% else %}\nnone\n{% endfor %}';
+    const tree = parseJinja(text);
+    assert.strictEqual(tree.length, 1);
+    const forNode = tree[0];
+    assert.strictEqual(forNode.type, 'for');
+    assert.strictEqual(forNode.line, 0);
+    assert.strictEqual(forNode.endLine, 4);
+    assert.strictEqual(forNode.children.length, 1);
+    const elseNode = forNode.children[0];
+    assert.strictEqual(elseNode.type, 'else');
+    assert.strictEqual(elseNode.line, 2);
+    assert.strictEqual(elseNode.endLine, 4);
+    assert.strictEqual(elseNode.depth, 1);
+  });
+  it('leaves a plain for without else unchanged', () => {
+    const tree = parseJinja('{% for i in items %}\nx\n{% endfor %}');
+    assert.strictEqual(tree.length, 1);
+    assert.strictEqual(tree[0].endLine, 2);
+    assert.strictEqual(tree[0].children.length, 0);
+  });
+  it('keeps the surrounding if chain intact around a nested for-else', () => {
+    const text = [
+      '{% if a %}',
+      '{% for i in l %}',
+      'x',
+      '{% else %}',
+      'none',
+      '{% endfor %}',
+      '{% else %}',
+      'other',
+      '{% endif %}'
+    ].join('\n');
+    const tree = parseJinja(text);
+    assert.strictEqual(tree.length, 2);
+    assert.strictEqual(tree[0].type, 'if');
+    assert.strictEqual(tree[1].type, 'else');
+    assert.strictEqual(tree[1].line, 6);
+    assert.strictEqual(tree[1].endLine, 8);
+    assert.strictEqual(tree[1].depth, 0);
+    const forNode = tree[0].children[0];
+    assert.strictEqual(forNode.type, 'for');
+    assert.strictEqual(forNode.endLine, 5);
+    assert.strictEqual(forNode.children[0].type, 'else');
+    assert.strictEqual(forNode.children[0].line, 3);
+  });
+  it('handles commented style inside a for', () => {
+    const text = '# {%- for i in l %}\nx\n# {%- else %}\nnone\n# {%- endfor %}';
+    const tree = parseJinja(text);
+    assert.strictEqual(tree.length, 1);
+    assert.strictEqual(tree[0].endLine, 4);
+    assert.strictEqual(tree[0].children.length, 1);
+    assert.strictEqual(tree[0].children[0].type, 'else');
+    assert.strictEqual(tree[0].children[0].line, 2);
+  });
+});
